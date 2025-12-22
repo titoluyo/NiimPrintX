@@ -5,6 +5,7 @@ from NiimPrintX.nimmy.bluetooth import find_device
 from NiimPrintX.nimmy.printer import PrinterClient, InfoEnum
 from NiimPrintX.nimmy.logger_config import setup_logger, get_logger, logger_enable
 from NiimPrintX.nimmy.helper import print_info, print_error, print_success
+from NiimPrintX.nimmy.exception import BLEException, PrinterException
 
 from devtools import debug
 
@@ -135,21 +136,43 @@ def info_command(model):
 
 
 async def _info(model):
+    printer = None
     try:
+        print_info(f"Searching for printer with model prefix: {model}")
         device = await find_device(model)
+        print_success(f"Found device: {device.name} at {device.address}")
         printer = PrinterClient(device)
-        await printer.connect()
+        
+        print_info("Connecting to printer...")
+        if not await printer.connect():
+            print_error("Failed to connect to printer. Make sure the printer is powered on and in range.")
+            print_info("Try running with -vv for more detailed error messages.")
+            return
+        
+        print_success("Connected! Retrieving printer information...")
         device_serial = await printer.get_info(InfoEnum.DEVICESERIAL)
         software_version = await printer.get_info(InfoEnum.SOFTVERSION)
         hardware_version = await printer.get_info(InfoEnum.HARDVERSION)
         print(f"Device Serial : {device_serial}")
         print(f"Software Version : {software_version}")
         print(f"Hardware Version : {hardware_version}")
-        await printer.disconnect()
-    except Exception as e:
+    except BLEException as e:
+        print_error(f"Bluetooth error: {e}")
         logger.debug(f"{e}")
-        print_error(e)
-        # await printer.disconnect()
+    except PrinterException as e:
+        print_error(f"Printer error: {e}")
+        logger.debug(f"{e}")
+    except Exception as e:
+        print_error(f"Unexpected error: {e}")
+        logger.debug(f"{e}")
+        import traceback
+        logger.debug(traceback.format_exc())
+    finally:
+        if printer:
+            try:
+                await printer.disconnect()
+            except:
+                pass
 
 
 cli = click.CommandCollection(sources=[niimbot_cli])

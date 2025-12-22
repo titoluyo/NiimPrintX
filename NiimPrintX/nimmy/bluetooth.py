@@ -50,11 +50,35 @@ class BLETransport:
             logger.info("Disconnected.")
 
     async def connect(self, address):
-        if self.client is None:
-            self.client = BleakClient(address)
-        if not self.client.is_connected:
-            return await self.client.connect()
-        return False
+        try:
+            if self.client is None:
+                logger.info(f"Creating new BleakClient for address {address}")
+                self.client = BleakClient(address)
+            if not self.client.is_connected:
+                logger.info(f"Connecting to BLE device at {address}...")
+                result = await self.client.connect()
+                logger.info(f"Connection result: {result}")
+                
+                # Check if actually connected (Bleak can return None on Windows)
+                # Verify connection by checking is_connected property
+                await asyncio.sleep(0.1)  # Small delay to let connection settle
+                is_connected = self.client.is_connected
+                logger.info(f"Connection verified - is_connected: {is_connected}")
+                
+                if is_connected:
+                    logger.info(f"Successfully connected to {address}")
+                    return True
+                else:
+                    logger.error(f"Failed to connect to {address} - connection not established")
+                    return False
+            else:
+                logger.info(f"Already connected to {address}")
+                return True  # Already connected, return True
+        except Exception as e:
+            logger.error(f"Exception during BLE connection: {e}")
+            import traceback
+            logger.debug(traceback.format_exc())
+            return False
 
     async def disconnect(self):
         if self.client and self.client.is_connected:

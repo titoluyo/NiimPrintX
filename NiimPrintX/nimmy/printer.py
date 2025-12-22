@@ -51,56 +51,120 @@ class PrinterClient:
         self.notification_data = None
 
     async def connect(self):
-        if await self.transport.connect(self.device.address):
-            if not self.char_uuid:
-                await self.find_characteristics()
-            logger.info(f"Successfully connected to {self.device.name}")
-            return True
-        logger.error("Connection failed.")
-        return False
+        try:
+            logger.info(f"Attempting to connect to {self.device.name} at {self.device.address}")
+            connected = await self.transport.connect(self.device.address)
+            if connected:
+                logger.info(f"BLE transport connected to {self.device.name}")
+                if not self.char_uuid:
+                    logger.info("Discovering Bluetooth characteristics...")
+                    await self.find_characteristics()
+                    logger.info(f"Found characteristic: {self.char_uuid}")
+                logger.info(f"Successfully connected to {self.device.name}")
+                return True
+            else:
+                logger.error(f"Connection failed - transport.connect returned False")
+                return False
+        except PrinterException as e:
+            logger.error(f"Connection failed - {e}")
+            return False
+        except Exception as e:
+            logger.error(f"Unexpected error during connection: {e}")
+            import traceback
+            logger.debug(traceback.format_exc())
+            return False
 
     async def disconnect(self):
         await self.transport.disconnect()
         logger.info(f"Printer {self.device.name} disconnected.")
 
     async def find_characteristics(self):
+        if not self.transport.client or not self.transport.client.is_connected:
+            raise PrinterException("BLE client is not connected. Cannot discover characteristics.")
+        
         services = {}
+        logger.debug("Enumerating BLE services and characteristics...")
         for service in self.transport.client.services:
             s = []
             for char in service.characteristics:
-                s.append({
+                char_info = {
                     "id": char.uuid,
                     "handle": char.handle,
                     "properties": char.properties
-                })
+                }
+                s.append(char_info)
+                logger.debug(f"Service {service.uuid}: Characteristic {char.uuid} with properties {char.properties}")
 
             services[service.uuid] = s
 
+        # Try to find the characteristic with the required properties
         for service_id, characteristics in services.items():
             if len(characteristics) == 1:  # Check if there's exactly one characteristic
                 props = characteristics[0]['properties']
                 if 'read' in props and 'write-without-response' in props and 'notify' in props:
-                    self.char_uuid = characteristics[0]['id']  # Return the service ID that meets the criteria
-        if not self.char_uuid:
-            raise PrinterException("Cannot find bluetooth characteristics.")
+                    self.char_uuid = characteristics[0]['id']
+                    logger.info(f"Found matching characteristic {self.char_uuid} in service {service_id}")
+                    return
+        
+        # If not found with exact match, try a more lenient search
+        logger.warning("Exact characteristic match not found, trying lenient search...")
+        for service_id, characteristics in services.items():
+            for char in characteristics:
+                props = char['properties']
+                # Check if it has at least write and notify (read might not be required)
+                if 'write-without-response' in props and 'notify' in props:
+                    self.char_uuid = char['id']
+                    logger.info(f"Found characteristic {self.char_uuid} in service {service_id} (lenient match)")
+                    return
+        
+        # If still not found, raise exception with details
+        all_chars = []
+        for service_id, characteristics in services.items():
+            for char in characteristics:
+                all_chars.append(f"  Service {service_id}: {char['id']} - Properties: {char['properties']}")
+        
+        error_msg = "Cannot find bluetooth characteristics with required properties (read, write-without-response, notify).\n"
+        error_msg += "Available characteristics:\n" + "\n".join(all_chars) if all_chars else "No characteristics found."
+        raise PrinterException(error_msg)
 
     async def send_command(self, request_code, data, timeout=10):
         try:
             if not self.transport.client or not self.transport.client.is_connected:
                 await self.connect()
+            if not self.char_uuid:
+                raise PrinterException("Bluetooth characteristics not found. Cannot send command.")
+            
+            # Clear previous notification data and event before sending new command
+            self.notification_data = None
+            self.notification_event.clear()
+            
             packet = NiimbotPacket(request_code, data)
             await self.transport.start_notification(self.char_uuid, self.notification_handler)
+            # Small delay to ensure notification is properly set up (especially on Windows)
+            await asyncio.sleep(0.1)
             await self.transport.write(packet.to_bytes(), self.char_uuid)
             logger.debug(f"Printer command sent - {RequestCodeEnum(request_code).name}")
-            await asyncio.wait_for(self.notification_event.wait(), timeout)  # Wait until the notification event is set
+            
+            # Wait for notification response
+            await asyncio.wait_for(self.notification_event.wait(), timeout)
+            
+            if self.notification_data is None:
+                logger.error("Notification received but data is None")
+                await self.transport.stop_notification(self.char_uuid)
+                return None
+                
             response = NiimbotPacket.from_bytes(self.notification_data)
             await self.transport.stop_notification(self.char_uuid)
-            self.notification_event.clear()  # Reset the event for the next notification
             return response
         except asyncio.TimeoutError:
             logger.error(f"Timeout occurred for request {RequestCodeEnum(request_code).name}")
+            return None
         except BLEException as e:
             logger.error(f"An error occurred: {e}")
+            return None
+        except Exception as e:
+            logger.error(f"Unexpected error in send_command: {e}")
+            return None
 
     async def write_raw(self, data):
         try:
@@ -122,8 +186,11 @@ class PrinterClient:
     def notification_handler(self, sender, data):
         # print(f"Notification from {sender}: {data}")
         logger.trace(f"Notification: {data}")
-        self.notification_data = data
-        self.notification_event.set()
+        if data is not None:
+            self.notification_data = data
+            self.notification_event.set()
+        else:
+            logger.warning("Received None data in notification handler")
 
     async def print_image(self, image: Image, density: int = 3, quantity: int = 1, vertical_offset= 0,
                           horizontal_offset = 0):
@@ -175,6 +242,9 @@ class PrinterClient:
 
     async def get_info(self, key):
         response = await self.send_command(RequestCodeEnum.GET_INFO, bytes((key,)))
+        
+        if response is None:
+            raise PrinterException(f"Failed to get info for key {key}. No response from printer.")
 
         match key:
             case InfoEnum.DEVICESERIAL:
