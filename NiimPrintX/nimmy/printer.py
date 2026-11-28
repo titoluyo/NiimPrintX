@@ -210,17 +210,56 @@ class PrinterClient:
         while not await self.end_page_print():
             await asyncio.sleep(0.05)
 
-        while True:
-            status = await self.get_print_status()
-            if status['page'] == quantity:
-                break
-            await asyncio.sleep(0.1)
+        # Wait for print to complete with timeout and error handling
+        max_wait_time = 30  # Maximum 30 seconds to wait
+        wait_time = 0
+        last_status = None
+        stable_count = 0  # Count how many times we get the same status
+        
+        while wait_time < max_wait_time:
+            try:
+                status = await self.get_print_status()
+                current_page = status.get('page', 0) if status else 0
+                
+                # Check if we've printed enough pages
+                if current_page >= quantity:
+                    logger.info(f"Print completed: {current_page} pages printed (requested {quantity})")
+                    break
+                
+                # Check if status is stable (same page number multiple times)
+                # This indicates printing is complete even if page count doesn't match
+                if last_status == current_page:
+                    stable_count += 1
+                    if stable_count >= 3:  # Same status 3 times in a row (1.5 seconds)
+                        logger.info(f"Print status stable at {current_page} pages, assuming completion")
+                        break
+                else:
+                    stable_count = 0
+                    last_status = current_page
+                    
+            except Exception as e:
+                logger.warning(f"Error checking print status: {e}. Continuing to wait...")
+                stable_count = 0  # Reset on error
+            
+            await asyncio.sleep(0.5)
+            wait_time += 0.5
+        
+        if wait_time >= max_wait_time:
+            logger.warning("Print status check timed out, but print may have completed")
 
         await self.end_print()
 
     def _encode_image(self, image: Image, vertical_offset=0, horizontal_offset=0):
         # Convert the image to monochrome
-        img = ImageOps.invert(image.convert("L")).convert("1")
+        # First convert to grayscale (L mode) - handles RGB, RGBA, etc.
+        gray = image.convert("L")
+        logger.debug(f"Original image: {image.width}x{image.height}, mode: {image.mode} -> Grayscale: {gray.width}x{gray.height}")
+        
+        # Convert to 1-bit: 0=black, 1=white
+        # Try WITHOUT inversion first - if printer expects black pixels to print
+        img = gray.convert("1")
+        
+        logger.debug(f"Encoded image size: {img.width}x{img.height}, mode: {img.mode}")
 
         # Apply horizontal offset
         if horizontal_offset > 0:
@@ -230,14 +269,51 @@ class PrinterClient:
 
         # Add vertical padding for vertical offset
         img = ImageOps.expand(img, border=(0, vertical_offset, 0, 0), fill=1)
+        
+        # Ensure width is multiple of 8 for proper byte alignment
+        width_remainder = img.width % 8
+        if width_remainder != 0:
+            padding_width = 8 - width_remainder
+            img = ImageOps.expand(img, border=(0, 0, padding_width, 0), fill=1)
+            logger.debug(f"Padded width from {img.width - padding_width} to {img.width} (multiple of 8)")
+        
+        # Ensure minimum height - some printers need a minimum height
+        min_height = 20
+        if img.height < min_height:
+            logger.debug(f"Image height {img.height} is less than minimum {min_height}, padding")
+            padding_needed = min_height - img.height
+            img = ImageOps.expand(img, border=(0, 0, 0, padding_needed), fill=1)
+
+        # Count pixels for debugging
+        # Note: In PIL 1-bit mode, getpixel() returns 0 or 255, not 0 or 1!
+        total_pixels = img.width * img.height
+        white_pixels = sum(1 for y in range(img.height) for x in range(img.width) if img.getpixel((x, y)) != 0)
+        logger.debug(f"Encoded image: {white_pixels} white pixels (to print) out of {total_pixels} total ({100*white_pixels/total_pixels:.1f}%)")
 
         for y in range(img.height):
             line_data = [img.getpixel((x, y)) for x in range(img.width)]
-            line_data = "".join("0" if pix == 0 else "1" for pix in line_data)
-            line_data = int(line_data, 2).to_bytes(math.ceil(img.width / 8), "big")
+            # In PIL 1-bit mode: 0 = black, 255 = white
+            # Try: black pixel (0) = print = "1", white pixel (255) = don't print = "0"
+            # (opposite of previous logic - testing if printer expects black to print)
+            line_data = "".join("1" if pix == 0 else "0" for pix in line_data)
+            
+            # Pad to multiple of 8 bits for byte alignment
+            padding = (8 - len(line_data) % 8) % 8
+            line_data = line_data + "0" * padding
+            
+            # Convert binary string to bytes
+            # Try MSB first (big-endian) - if this doesn't work, we may need LSB first
+            num_bytes = len(line_data) // 8
+            line_data_bytes = bytearray()
+            for i in range(num_bytes):
+                byte_str = line_data[i*8:(i+1)*8]
+                # MSB first (standard big-endian)
+                byte_value = int(byte_str, 2)
+                line_data_bytes.append(byte_value)
+            
             counts = (0, 0, 0)  # It seems like you can always send zeros
             header = struct.pack(">H3BB", y, *counts, 1)
-            pkt = NiimbotPacket(0x85, header + line_data)
+            pkt = NiimbotPacket(0x85, header + bytes(line_data_bytes))
             yield pkt
 
     async def get_info(self, key):
@@ -364,8 +440,32 @@ class PrinterClient:
 
     async def get_print_status(self):
         packet = await self.send_command(RequestCodeEnum.GET_PRINT_STATUS, b"\x01")
-        page, progress1, progress2 = struct.unpack(">HBB", packet.data)
-        return {"page": page, "progress1": progress1, "progress2": progress2}
+        
+        if packet is None:
+            logger.warning("No response from printer for print status")
+            return {"page": 0, "progress1": 0, "progress2": 0}
+        
+        # Handle different response lengths - printer may return more than 4 bytes
+        if len(packet.data) < 2:
+            logger.warning(f"Print status response too short: {len(packet.data)} bytes. Data: {packet.data.hex()}")
+            return {"page": 0, "progress1": 0, "progress2": 0}
+        
+        try:
+            # Extract page number from first 2 bytes (big-endian unsigned short)
+            page = struct.unpack(">H", packet.data[:2])[0]
+            
+            # Try to extract progress values if we have enough data
+            if len(packet.data) >= 4:
+                progress1 = packet.data[2] if len(packet.data) > 2 else 0
+                progress2 = packet.data[3] if len(packet.data) > 3 else 0
+            else:
+                progress1 = 0
+                progress2 = 0
+            
+            return {"page": page, "progress1": progress1, "progress2": progress2}
+        except struct.error as e:
+            logger.error(f"Error unpacking print status: {e}. Data: {packet.data.hex()}")
+            return {"page": 0, "progress1": 0, "progress2": 0}
 
     def __del__(self):
         if self.transport.client.is_connected:

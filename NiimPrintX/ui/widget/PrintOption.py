@@ -4,6 +4,7 @@ import os
 import tkinter as tk
 from tkinter import ttk
 from tkinter import filedialog
+from tkinter import messagebox
 from PIL import Image, ImageTk
 import PIL
 import cairo
@@ -59,6 +60,8 @@ class PrintOption:
     def printer_connect(self):
         self.connect_button.config(state=tk.DISABLED)
         if not self.config.printer_connected:
+            # Show scanning status
+            self.root.after(0, lambda: self.root.status_bar.update_status(False, "Scanning for printer..."))
             future = asyncio.run_coroutine_threadsafe(
                 self.print_op.printer_connect(self.config.device), self.root.async_loop
             )
@@ -70,15 +73,24 @@ class PrintOption:
             future.add_done_callback(lambda f: self._update_device_status(f))
 
     def _update_device_status(self, future):
-        result = future.result()
-        if self.config.printer_connected:
-            self.connect_button.config(text="Disconnect")
-            self.connect_button.config(state=tk.NORMAL)
-        else:
+        try:
+            result = future.result()
+            if self.config.printer_connected:
+                self.connect_button.config(text="Disconnect")
+                self.connect_button.config(state=tk.NORMAL)
+            else:
+                self.connect_button.config(text="Connect")
+                self.connect_button.config(state=tk.NORMAL)
+                result = False
+            self.root.after(0, lambda: self.root.status_bar.update_status(result))
+        except Exception as e:
+            # Show error message in UI thread
+            error_msg = str(e) if str(e) else "Failed to connect to printer."
+            self.root.after(0, lambda: messagebox.showerror("Connection Error", error_msg))
             self.connect_button.config(text="Connect")
             self.connect_button.config(state=tk.NORMAL)
-            result = False
-        self.root.after(0, lambda: self.root.status_bar.update_status(result))
+            self.config.printer_connected = False
+            self.root.after(0, lambda: self.root.status_bar.update_status(False))
 
     def display_print(self):
         # Export to PNG and display it in a pop-up window

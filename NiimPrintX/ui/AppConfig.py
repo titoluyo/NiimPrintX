@@ -53,6 +53,22 @@ class AppConfig:
                     "120mm x 14mm": (120, 14),
                 },
                 "density": 3
+            },
+            "b1": {
+                "size": {
+                    "40mm x 14mm": (40, 14),
+                    "50mm x 14mm": (50, 14),
+                    "120mm x 14mm": (120, 14),
+                },
+                "density": 5
+            },
+            "b21": {
+                "size": {
+                    "40mm x 14mm": (40, 14),
+                    "50mm x 14mm": (50, 14),
+                    "120mm x 14mm": (120, 14),
+                },
+                "density": 5
             }
         }
         self.current_label_size = None

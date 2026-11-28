@@ -16,6 +16,8 @@ class CanvasSelector:
         device_label = tk.Label(self.frame, text="Device")
         device_label.pack(side=tk.LEFT, padx=10)
         self.selected_device = tk.StringVar(value="D110")
+        # Initialize config.device with default value
+        self.config.device = "d110"
         device_option = ttk.Combobox(self.frame, textvariable=self.selected_device,
                                      values=list(map(lambda x: x.upper(), self.config.label_sizes.keys())),
                                      state="readonly")
@@ -37,7 +39,9 @@ class CanvasSelector:
 
     def update_device_label_size(self, event=None):
         device = self.selected_device.get().lower()
+        # Always set config.device when device dropdown changes
         if device:
+            self.config.device = device
             label_sizes = list(self.config.label_sizes[device]['size'].keys())
         else:
             label_sizes = []

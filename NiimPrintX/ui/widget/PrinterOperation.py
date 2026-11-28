@@ -13,15 +13,24 @@ class PrinterOperation:
 
     async def printer_connect(self, model):
         try:
+            if not model:
+                raise ValueError(f"Printer model not selected. Please select a printer model from the dropdown.")
             device = await find_device(model)
             self.printer = PrinterClient(device)
             if await self.printer.connect():
                 self.config.printer_connected = True
                 return True
+            else:
+                raise Exception(f"Failed to connect to printer {model}. Make sure the printer is powered on and in range.")
         except Exception as e:
-            # debug(e)
-            messagebox.showerror("Error", f"Cannot connect to printer {model}.")
-            return False
+            # Store error message to show in UI thread
+            error_msg = str(e) if str(e) else f"Cannot connect to printer {model}."
+            # Use root.after to show messagebox in UI thread
+            import tkinter.messagebox as mb
+            # Note: messagebox should be called from UI thread, but this is async
+            # The calling code should handle showing the error
+            self.config.printer_connected = False
+            raise Exception(error_msg)
 
     async def printer_disconnect(self):
         try:

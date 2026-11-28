@@ -7,12 +7,41 @@ from .logger_config import get_logger
 logger = get_logger()
 
 
-async def find_device(device_name_prefix=None):
-    devices = await BleakScanner.discover()
+async def find_device(device_name_prefix=None, timeout=10.0):
+    """
+    Find a BLE device by name prefix.
+    
+    Args:
+        device_name_prefix: The prefix to match (e.g., "b1", "d110")
+        timeout: Scan timeout in seconds (default: 10.0)
+    
+    Returns:
+        The found device
+    
+    Raises:
+        BLEException: If device is not found
+    """
+    logger.info(f"Scanning for device with prefix: {device_name_prefix} (timeout: {timeout}s)")
+    devices = await BleakScanner.discover(timeout=timeout)
+    
+    # Log all found devices for debugging
+    found_names = []
     for device in devices:
+        name = device.name if device.name else "Unknown"
+        found_names.append(name)
         if device.name and device.name.lower().startswith(device_name_prefix.lower()):
+            logger.info(f"Found matching device: {device.name} at {device.address}")
             return device
-    raise BLEException(f"Failed to find device {device_name_prefix}")
+    
+    # If no device found, provide helpful error message
+    if found_names:
+        logger.warning(f"Found {len(found_names)} devices, but none matching '{device_name_prefix}': {found_names[:5]}")
+        error_msg = f"Failed to find device '{device_name_prefix}'. Found devices: {', '.join(found_names[:5])}"
+    else:
+        logger.warning("No BLE devices found during scan")
+        error_msg = f"Failed to find device '{device_name_prefix}'. No BLE devices found. Make sure:\n- Bluetooth is enabled\n- Printer is powered on\n- Printer is in range"
+    
+    raise BLEException(error_msg)
 
 
 async def scan_devices(device_name=None):

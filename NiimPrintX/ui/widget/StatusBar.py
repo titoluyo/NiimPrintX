@@ -24,18 +24,23 @@ class StatusBar:
         self.status_label = tk.Label(self.status_frame, text='Not connected', fg='red', font=('Arial', 10))
         self.status_label.pack(side=tk.RIGHT, padx=5)  # Align to the right with padding
 
-    def update_status(self, connection=True):
+    def update_status(self, connection=True, message=None):
         """Update the status message and circle color to indicate connection."""
-
-        if connection:
+        
+        if message:
+            # Show custom message (e.g., "Scanning...")
+            text = message
+            color = "orange"
+        elif connection:
             text = "Connected"
             color = "green"
         else:
             text = "Not Connected"
             color = "red"
+        
         # Update the status label text
         self.status_label.config(text=f'{text}', fg=f'{color}')
 
-        # Update the circle canvas color to green
+        # Update the circle canvas color
         canvas = self.status_frame.winfo_children()[0]
-        canvas.create_oval(4, 4, 16, 16, fill=f'{color}')  # Change color to green
+        canvas.create_oval(4, 4, 16, 16, fill=f'{color}')
